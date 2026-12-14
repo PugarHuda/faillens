@@ -1,0 +1,6 @@
+contracts/out/
+contracts/cache/
+.env
+**/.env
+.vercel
+node_modules/
