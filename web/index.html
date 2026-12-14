@@ -3,10 +3,10 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>FailLens Hub — community fixes for Portaldot errors</title>
+<title>FailLens — community fixes for Portaldot errors</title>
 <meta name="description" content="Post a stuck Portaldot transaction with a POT bounty, answer others, and share, upvote and tip error fixes on-chain." />
 <meta name="theme-color" content="#0a0c10" />
-<meta property="og:title" content="FailLens Hub — community fixes for Portaldot errors" />
+<meta property="og:title" content="FailLens — community fixes for Portaldot errors" />
 <meta property="og:description" content="Stuck on a Portaldot error? Ask, answer, get paid. Live on the V3 testnet." />
 <meta property="og:url" content="https://faillens.vercel.app" />
 <meta property="og:image" content="https://faillens.vercel.app/logo.png" />
@@ -44,6 +44,8 @@
   .meta { font-family:var(--mono); font-size:12px; color:var(--muted); word-break:break-all; }
   .ans { padding:6px 0 6px 14px; border-left:2px solid var(--border); margin:6px 0; }
   .row { display:flex; gap:8px; margin-top:8px; } .row input { margin:0; }
+  .stats { display:flex; gap:22px; flex-wrap:wrap; color:var(--muted); font-size:13px; margin:-4px 0 18px; }
+  .stats b { color:#fff; font-weight:600; }
 </style>
 </head>
 <body>
@@ -67,6 +69,8 @@
   <div class="bar"><button class="primary" id="connectPd">Connect Portaldot Wallet</button>
     <button id="connect">MetaMask / EVM wallet</button><span id="msg"></span></div>
 
+  <div class="stats mono" id="stats"></div>
+
   <section class="grid">
     <div class="card">
       <h2>Help Board: post a stuck tx</h2>
@@ -83,11 +87,13 @@
     </div>
     <div class="card"><h2>Bounties</h2><div id="bounties">Loading…</div></div>
     <div class="card"><h2>Community fixes</h2><div id="fixes">Loading…</div></div>
+    <div class="card"><h2>Top helpers</h2><div id="leaders">Loading…</div></div>
+    <div class="card"><h2>Activity</h2><div id="feed">Loading…</div></div>
   </section>
 </main>
 
 <script type="module">
-// ponytail: plain static page + viem from a pinned CDN build; the Next.js twin lives in site/.
+// ponytail: plain static page + viem from a pinned CDN build, no build step.
 import { createPublicClient, createWalletClient, custom, defineChain, encodeFunctionData, formatEther, http, keccak256, parseEther, parseAbi, toHex }
   from "https://esm.sh/viem@2.58.13";
 
@@ -106,6 +112,15 @@ const abi = parseAbi([
   "function submitFix(string errorKey, string body) returns (uint256)", "function upvote(uint256 id)", "function tip(uint256 id) payable",
   "error Empty()", "error NotPoster()", "error Closed()", "error BadIndex()", "error TooEarly()",
   "error SelfAction()", "error AlreadyUpvoted()", "error TransferFailed()",
+]);
+const events = parseAbi([
+  "event BountyPosted(uint256 indexed id, address indexed poster, bytes32 txHash, uint256 amount)",
+  "event Answered(uint256 indexed id, uint256 indexed answerIdx, address indexed helper)",
+  "event Awarded(uint256 indexed id, uint256 answerIdx, address indexed helper, uint256 amount)",
+  "event Refunded(uint256 indexed id)",
+  "event FixSubmitted(uint256 indexed id, address indexed author, string errorKey)",
+  "event Upvoted(uint256 indexed id, address indexed voter)",
+  "event Tipped(uint256 indexed id, address indexed from, uint256 amount)",
 ]);
 const pub = createPublicClient({ chain: CHAIN, transport: http() });
 const $ = (id) => document.getElementById(id);
@@ -161,6 +176,59 @@ async function render() {
     : [el("p", { textContent: "None yet." })]));
 }
 
+// Indexer: the contract's events are its history. State reads show "now"; logs show who
+// helped, who got paid and when, which is what reputation is built from.
+// ponytail: one getLogs from block 0; page it by block range (or move to a server indexer)
+// once the eth-rpc starts capping the log window.
+let lastBlock = 0n;
+const EVENT_TEXT = {
+  BountyPosted: (a) => `${short(a.poster)} posted bounty #${a.id} (${formatEther(a.amount)} tPOT)`,
+  Answered: (a) => `${short(a.helper)} answered bounty #${a.id}`,
+  Awarded: (a) => `${short(a.helper)} won ${formatEther(a.amount)} tPOT on bounty #${a.id}`,
+  Refunded: (a) => `bounty #${a.id} refunded`,
+  FixSubmitted: (a) => `${short(a.author)} shared a fix for ${a.errorKey}`,
+  Upvoted: (a) => `${short(a.voter)} upvoted fix #${a.id}`,
+  Tipped: (a) => `${short(a.from)} tipped ${formatEther(a.amount)} tPOT on fix #${a.id}`,
+};
+
+async function renderIndex() {
+  const logs = await pub.getLogs({ address: ADDRESS, events, fromBlock: 0n, toBlock: "latest" });
+  if (logs.length) lastBlock = logs[logs.length - 1].blockNumber;
+  const people = new Map(); // address -> { earned, answers, fixes, upvotes }
+  const who = (a) => people.get(a.toLowerCase()) ?? people.set(a.toLowerCase(), { a, earned: 0n, answers: 0, fixes: 0, upvotes: 0 }).get(a.toLowerCase());
+  const fixAuthor = new Map();
+  let paid = 0n, bountyCount = 0;
+  for (const { eventName: e, args: a } of logs) {
+    if (e === "BountyPosted") bountyCount++;
+    if (e === "Answered") who(a.helper).answers++;
+    if (e === "Awarded") { who(a.helper).earned += a.amount; paid += a.amount; }
+    if (e === "FixSubmitted") { who(a.author).fixes++; fixAuthor.set(a.id, a.author); }
+    if (e === "Upvoted" && fixAuthor.has(a.id)) who(fixAuthor.get(a.id)).upvotes++;
+    if (e === "Tipped" && fixAuthor.has(a.id)) { who(fixAuthor.get(a.id)).earned += a.amount; paid += a.amount; }
+  }
+  // Rank by what the community paid them, then by upvotes: money and votes, not volume of posts.
+  const helpers = [...people.values()].filter((p) => p.answers || p.fixes);
+  const ranked = helpers.sort((x, y) => (y.earned > x.earned ? 1 : y.earned < x.earned ? -1 : y.upvotes - x.upvotes)).slice(0, 8);
+  $("stats").replaceChildren(...[["bounties", bountyCount], ["paid to helpers", `${formatEther(paid)} tPOT`],
+    ["fixes", fixAuthor.size], ["helpers", helpers.length], ["events indexed", logs.length]]
+    .map(([k, v]) => el("span", {}, el("b", { textContent: String(v) }), ` ${k}`)));
+  $("leaders").replaceChildren(...(ranked.length ? ranked.map((p, i) => el("div", { className: "item meta",
+    textContent: `${i + 1}. ${short(p.a)} · ${formatEther(p.earned)} tPOT earned · ${p.answers} answers · ${p.fixes} fixes · ▲${p.upvotes}` }))
+    : [el("p", { textContent: "No helpers yet. Answer a bounty to be first." })]));
+  $("feed").replaceChildren(...(logs.length ? logs.slice(-15).reverse().map((l) => el("div", { className: "item" },
+    el("div", { textContent: EVENT_TEXT[l.eventName](l.args) }),
+    el("div", { className: "meta", textContent: `block ${l.blockNumber} · ${l.transactionHash}` })))
+    : [el("p", { textContent: "No activity yet." })]));
+}
+
+// Live: poll for new logs; re-render only when something happened.
+setInterval(async () => {
+  try {
+    const fresh = await pub.getLogs({ address: ADDRESS, events, fromBlock: lastBlock + 1n, toBlock: "latest" });
+    if (fresh.length) { render(); renderIndex(); }
+  } catch { /* transient RPC hiccup: try again next tick */ }
+}, 15000);
+
 async function connect() {
   if (!window.ethereum) return say("No EVM wallet found. Install MetaMask (or another EIP-1193 wallet).");
   const [a] = await window.ethereum.request({ method: "eth_requestAccounts" });
@@ -183,7 +251,7 @@ async function connectPortaldot() {
   if (!ext) return say("Portaldot Wallet not found. Install it from the Chrome Web Store, then reload.");
   const [{ ApiPromise, WsProvider }, { decodeAddress }] = await Promise.all([
     import("https://esm.sh/@polkadot/api@16.5.6"), import("https://esm.sh/@polkadot/util-crypto@13.5.6")]);
-  const inj = await ext.enable("FailLens Hub");
+  const inj = await ext.enable("FailLens");
   const accs = await inj.accounts.get();
   if (!accs.length) return say("The Portaldot Wallet has no account. Create one first.");
   say("Connecting to the Portaldot V3 testnet node…");
@@ -254,6 +322,7 @@ if (q.get("tx")) $("tx").value = q.get("tx");
 if (q.get("note")) $("note").value = `pdk: ${q.get("note")}`;
 if (q.get("key")) $("key").value = q.get("key");
 render().catch((e) => say(`Could not read the contract: ${e.shortMessage || e.message}`));
+renderIndex().catch((e) => { $("feed").textContent = `Could not read events: ${e.shortMessage || e.message}`; });
 </script>
 </body>
 </html>
