@@ -94,7 +94,7 @@
 
 <script type="module">
 // ponytail: plain static page + viem from a pinned CDN build, no build step.
-import { createPublicClient, createWalletClient, custom, defineChain, encodeFunctionData, formatEther, http, keccak256, parseEther, parseAbi, toHex }
+import { createPublicClient, createWalletClient, custom, decodeErrorResult, defineChain, encodeFunctionData, formatEther, http, keccak256, parseEther, parseAbi, toHex }
   from "https://esm.sh/viem@2.58.13";
 
 const ADDRESS = "0xfDdf91c7a52Eb4dc47cB1D142b4b2a81ab8ae22e";
@@ -139,6 +139,37 @@ function el(tag, props = {}, ...kids) {
 
 const read = (functionName, args = []) => pub.readContract({ address: ADDRESS, abi, functionName, args });
 
+// Decode in the browser: the same path as `pdk debug --evm` (callTracer -> deepest failing frame ->
+// revert data -> name). viem decodes Error(string) / Panic and the Hub's own errors; any other
+// selector is looked up in openchain's signature DB.
+async function decodeTx(hash) {
+  const rc = await pub.request({ method: "eth_getTransactionReceipt", params: [hash] });
+  if (!rc) return "Not an EVM tx on the V3 testnet. A Substrate extrinsic? Run  pdk debug " + hash;
+  if (rc.status === "0x1") return "This tx succeeded on-chain: nothing to decode.";
+  let f = await pub.request({ method: "debug_traceTransaction", params: [hash, { tracer: "callTracer" }] });
+  for (let c; (c = f.calls?.find((x) => x.error)); ) f = c;
+  const data = f.output;
+  if (!data || data === "0x") return `Failed: ${f.error || "no revert data"}. Run  pdk debug ${hash} --evm  for a KB fix.`;
+  try {
+    const d = decodeErrorResult({ abi, data });
+    return `Reverted with ${d.errorName}(${(d.args ?? []).join(", ")})`;
+  } catch { /* not one of ours: try the public signature DB */ }
+  const sel = data.slice(0, 10);
+  const j = await fetch(`https://api.openchain.xyz/signature-database/v1/lookup?function=${sel}&filter=true`).then((r) => r.json()).catch(() => null);
+  const name = j?.result?.function?.[sel]?.[0]?.name;
+  return name ? `Reverted with ${name}` : `Reverted with unknown custom error ${sel} (pass your ABI: pdk debug ${hash} --evm --abi out/X.json)`;
+}
+
+function decodeRow(hash) {
+  const out = el("div", { className: "meta" });
+  const btn = el("button", { textContent: "Decode", onclick: async () => {
+    btn.disabled = true; out.textContent = "Tracing…";
+    out.textContent = await decodeTx(hash).catch((e) => `Could not trace: ${e.shortMessage || e.message}`);
+    btn.disabled = false;
+  } });
+  return el("div", { className: "row", style: "align-items:center" }, btn, out);
+}
+
 async function render() {
   const [nb, nf] = await Promise.all([read("bountyCount"), read("fixCount")]);
   const bounties = await Promise.all([...Array(Number(nb)).keys()].map(async (i) => {
@@ -158,7 +189,7 @@ async function render() {
     return el("div", { className: "item" },
       el("div", { className: "meta", textContent: `#${b.i} · ${formatEther(b.amount)} tPOT · ${b.closed ? "closed" : "open"} · ${short(b.poster)}` }),
       el("div", { className: "meta", textContent: b.txHash }),
-      el("div", { className: "meta", textContent: `decode: pdk debug ${b.txHash} --evm` }),
+      decodeRow(b.txHash),
       el("p", { textContent: b.note }),
       ...b.answers.map(([helper, body], j) => el("div", { className: "ans" },
         el("span", { textContent: `${short(helper)}: ${body} ` }),
@@ -197,23 +228,29 @@ async function renderIndex() {
   const people = new Map(); // address -> { earned, answers, fixes, upvotes }
   const who = (a) => people.get(a.toLowerCase()) ?? people.set(a.toLowerCase(), { a, earned: 0n, answers: 0, fixes: 0, upvotes: 0 }).get(a.toLowerCase());
   const fixAuthor = new Map();
+  const contributors = new Set(); // posted, answered or wrote a fix: they put work or tPOT in
+  const votes = []; // [voter, fixId]: weighed after the loop, once every contributor is known
   let paid = 0n, bountyCount = 0;
   for (const { eventName: e, args: a } of logs) {
-    if (e === "BountyPosted") bountyCount++;
-    if (e === "Answered") who(a.helper).answers++;
+    if (e === "BountyPosted") { bountyCount++; contributors.add(a.poster.toLowerCase()); }
+    if (e === "Answered") { who(a.helper).answers++; contributors.add(a.helper.toLowerCase()); }
     if (e === "Awarded") { who(a.helper).earned += a.amount; paid += a.amount; }
-    if (e === "FixSubmitted") { who(a.author).fixes++; fixAuthor.set(a.id, a.author); }
-    if (e === "Upvoted" && fixAuthor.has(a.id)) who(fixAuthor.get(a.id)).upvotes++;
+    if (e === "FixSubmitted") { who(a.author).fixes++; fixAuthor.set(a.id, a.author); contributors.add(a.author.toLowerCase()); }
+    if (e === "Upvoted") votes.push([a.voter.toLowerCase(), a.id]);
     if (e === "Tipped" && fixAuthor.has(a.id)) { who(fixAuthor.get(a.id)).earned += a.amount; paid += a.amount; }
   }
-  // Rank by what the community paid them, then by upvotes: money and votes, not volume of posts.
+  // Anti-sybil without a contract change: a vote counts toward rank only if the voter has
+  // contributed too. A fresh address can still upvote on-chain, it just doesn't move the board.
+  // ponytail: contributor = any activity; weigh by stake/tips if fresh-contributor farming shows up.
+  for (const [voter, id] of votes) if (fixAuthor.has(id) && contributors.has(voter)) who(fixAuthor.get(id)).upvotes++;
+  // Rank by what the community paid them, then by contributor upvotes: money and votes, not volume.
   const helpers = [...people.values()].filter((p) => p.answers || p.fixes);
   const ranked = helpers.sort((x, y) => (y.earned > x.earned ? 1 : y.earned < x.earned ? -1 : y.upvotes - x.upvotes)).slice(0, 8);
   $("stats").replaceChildren(...[["bounties", bountyCount], ["paid to helpers", `${formatEther(paid)} tPOT`],
     ["fixes", fixAuthor.size], ["helpers", helpers.length], ["events indexed", logs.length]]
     .map(([k, v]) => el("span", {}, el("b", { textContent: String(v) }), ` ${k}`)));
   $("leaders").replaceChildren(...(ranked.length ? ranked.map((p, i) => el("div", { className: "item meta",
-    textContent: `${i + 1}. ${short(p.a)} · ${formatEther(p.earned)} tPOT earned · ${p.answers} answers · ${p.fixes} fixes · ▲${p.upvotes}` }))
+    textContent: `${i + 1}. ${short(p.a)} · ${formatEther(p.earned)} tPOT earned · ${p.answers} answers · ${p.fixes} fixes · ▲${p.upvotes} from contributors` }))
     : [el("p", { textContent: "No helpers yet. Answer a bounty to be first." })]));
   $("feed").replaceChildren(...(logs.length ? logs.slice(-15).reverse().map((l) => el("div", { className: "item" },
     el("div", { textContent: EVENT_TEXT[l.eventName](l.args) }),
