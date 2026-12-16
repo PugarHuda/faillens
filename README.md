@@ -37,6 +37,16 @@ Verified on the testnet. `pdk debug --broadcast broadcast/` explains any failed 
 The web app is one HTML file (viem + @polkadot/api from esm.sh). Serve `web/` with any static server;
 deploy with `cd web && npx vercel deploy --prod`.
 
+## Versions
+
+- **v1** is live on the V3 testnet (below). The web app talks to it.
+- **v2** (`contracts/src`, 9 tests) adds anti-sybil voting: `upvote` reverts `NotEligible()` unless the
+  voter has a stake (posted a bounty, tipped, won an award) or wrote a fix an eligible voter upvoted.
+  Answering alone earns nothing, so spam answers can't farm votes. Not deployed yet:
+  `pdk simulate --deploy` prices it at ~143 tPOT (fresh bytecode pays the code deposit).
+  It is meant to go straight to Mainnet V3. Until then the web app applies a softer version
+  of the same rule when ranking.
+
 ## Live on the V3 testnet
 
 `0xfDdf91c7a52Eb4dc47cB1D142b4b2a81ab8ae22e` (chain 420420777), deployed 2026-12-14 in tx

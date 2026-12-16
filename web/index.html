@@ -111,7 +111,7 @@ const abi = parseAbi([
   "function answer(uint256 id, string body) returns (uint256)", "function award(uint256 id, uint256 idx)",
   "function submitFix(string errorKey, string body) returns (uint256)", "function upvote(uint256 id)", "function tip(uint256 id) payable",
   "error Empty()", "error NotPoster()", "error Closed()", "error BadIndex()", "error TooEarly()",
-  "error SelfAction()", "error AlreadyUpvoted()", "error TransferFailed()",
+  "error SelfAction()", "error AlreadyUpvoted()", "error TransferFailed()" "error NotEligible()",
 ]);
 const events = parseAbi([
   "event BountyPosted(uint256 indexed id, address indexed poster, bytes32 txHash, uint256 amount)",

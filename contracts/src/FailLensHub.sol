@@ -5,6 +5,7 @@ pragma solidity ^0.8.28;
 ///  - Help Board: post a failed tx with a POT bounty; helpers answer; the poster awards one.
 ///  - Fix KB: anyone submits a fix for an error key (e.g. "revive.AccountUnmapped");
 ///    others upvote it once and can tip its author directly.
+///  - v2 anti-sybil: only addresses with skin in the game can upvote (see `canVote`).
 /// Long text lives off-chain (IPFS / gist); the contract stores a short string pointer.
 contract FailLensHub {
     uint256 public constant REFUND_AFTER = 14 days;
@@ -35,6 +36,9 @@ contract FailLensHub {
     mapping(uint256 => Answer[]) public answers;
     Fix[] public fixes;
     mapping(uint256 => mapping(address => bool)) public upvoted;
+    /// Earned by putting tPOT in (posting a bounty, tipping), being awarded, or having a fix
+    /// upvoted by an eligible voter. Answering alone does not count: answers are free to spam.
+    mapping(address => bool) public canVote;
 
     event BountyPosted(uint256 indexed id, address indexed poster, bytes32 txHash, uint256 amount);
     event Answered(uint256 indexed id, uint256 indexed answerIdx, address indexed helper);
@@ -52,6 +56,7 @@ contract FailLensHub {
     error SelfAction();
     error AlreadyUpvoted();
     error TransferFailed();
+    error NotEligible();
 
     // ---- Help Board ----
 
@@ -59,6 +64,7 @@ contract FailLensHub {
         if (msg.value == 0) revert Empty();
         id = bounties.length;
         bounties.push(Bounty(msg.sender, msg.value, uint64(block.timestamp), false, txHash, note));
+        canVote[msg.sender] = true;
         emit BountyPosted(id, msg.sender, txHash, msg.value);
     }
 
@@ -77,6 +83,7 @@ contract FailLensHub {
         if (idx >= answers[id].length) revert BadIndex();
         b.closed = true; // effects before the transfer: no reentrancy window
         address helper = answers[id][idx].helper;
+        canVote[helper] = true;
         _send(helper, b.amount);
         emit Awarded(id, idx, helper, b.amount);
     }
@@ -103,9 +110,11 @@ contract FailLensHub {
     function upvote(uint256 id) external {
         Fix storage f = _fix(id);
         if (msg.sender == f.author) revert SelfAction();
+        if (!canVote[msg.sender]) revert NotEligible();
         if (upvoted[id][msg.sender]) revert AlreadyUpvoted();
         upvoted[id][msg.sender] = true;
         f.upvotes++;
+        canVote[f.author] = true; // vouched for by someone who already had a stake
         emit Upvoted(id, msg.sender);
     }
 
@@ -114,6 +123,7 @@ contract FailLensHub {
         Fix storage f = _fix(id);
         if (msg.value == 0) revert Empty();
         f.tipped += msg.value;
+        canVote[msg.sender] = true;
         _send(f.author, msg.value);
         emit Tipped(id, msg.sender, msg.value);
     }

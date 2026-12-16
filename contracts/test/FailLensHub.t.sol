@@ -91,14 +91,41 @@ contract FailLensHubTest {
         vm.expectRevert(FailLensHub.SelfAction.selector);
         hub.upvote(id);
         vm.prank(voter);
+        hub.tip{value: 1 ether}(id); // tipping puts tPOT in: earns the vote
+        vm.prank(voter);
         hub.upvote(id);
         vm.prank(voter);
         vm.expectRevert(FailLensHub.AlreadyUpvoted.selector);
         hub.upvote(id);
-        vm.prank(voter);
-        hub.tip{value: 1 ether}(id);
         (, uint32 up, uint256 tipped,,) = hub.fixes(id);
         require(up == 1 && tipped == 1 ether && helper.balance == 1 ether, "fix state");
+    }
+
+    function test_fresh_address_cannot_upvote_and_answering_does_not_earn_it() public {
+        uint256 b = _post();
+        vm.prank(voter);
+        uint256 f = hub.submitFix("revive.AccountUnmapped", "ipfs://fix");
+        address sybil = address(0x5B1);
+        vm.prank(sybil);
+        hub.answer(b, "spam");
+        vm.prank(sybil);
+        vm.expectRevert(FailLensHub.NotEligible.selector);
+        hub.upvote(f);
+    }
+
+    function test_vote_is_earned_by_posting_award_and_being_vouched() public {
+        uint256 b = _post();
+        vm.prank(helper);
+        uint256 f = hub.submitFix("revive.AccountUnmapped", "ipfs://fix");
+        require(!hub.canVote(helper), "submitting alone earns nothing");
+        vm.prank(poster); // posted a bounty: has a stake
+        hub.upvote(f);
+        require(hub.canVote(helper), "vouched author can vote");
+        vm.prank(address(0xD0E));
+        hub.answer(b, "fix");
+        vm.prank(poster);
+        hub.award(b, 0);
+        require(hub.canVote(address(0xD0E)), "awarded helper can vote");
     }
 
     function test_zero_value_rejected() public {
