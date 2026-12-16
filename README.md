@@ -28,6 +28,12 @@ forge create src/FailLensHub.sol:FailLensHub --broadcast \
   --rpc-url https://test-evm-rpc-v3.portaldot.dev --private-key $KEY
 ```
 
+Scripts (`contracts/script/`): `Deploy.s.sol`, and `SubmitFix.s.sol` (`HUB=… ERROR_KEY=… FIX=…`).
+On Portaldot V3 **always pass `--skip-simulation`** to `forge script`. Without it, forge sizes the gas
+limit from its local EVM run (391,285), revive needs ~1.7e15, and the pool answers `1010`.
+Verified on the testnet. `pdk debug --broadcast broadcast/` explains any failed run, and
+`pdk simulate --deploy out/FailLensHub.sol/FailLensHub.json --from <you>` prices a deploy first.
+
 The web app is one HTML file (viem + @polkadot/api from esm.sh). Serve `web/` with any static server;
 deploy with `cd web && npx vercel deploy --prod`.
 
